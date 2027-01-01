@@ -185,17 +185,18 @@
 (defn ->service-healthcheck
   [service-healthcheck]
   (when service-healthcheck
-    {:Test     (:test service-healthcheck)
-     :Interval (->nano (:interval service-healthcheck))
-     :Timeout  (->nano (:timeout service-healthcheck))
-     :Retries  (:retries service-healthcheck)}))
+    {:Test        (:test service-healthcheck)
+     :Interval    (->nano (:interval service-healthcheck))
+     :Timeout     (->nano (:timeout service-healthcheck))
+     :StartPeriod (->nano (:startPeriod service-healthcheck))
+     :Retries     (:retries service-healthcheck)}))
 
 (defn ->service-image
   [service digest?]
   (let [repository (get-in service [:repository :name])
         tag (get-in service [:repository :tag])
         digest (get-in service [:repository :imageDigest])]
-    (if digest?
+    (if (and digest? (not (str/blank? digest)))
       (str repository ":" tag "@" digest)
       (str repository ":" tag))))
 
@@ -245,7 +246,11 @@
                                     :Mounts      (->service-mounts service)
                                     :Secrets     (:secrets service)
                                     :Configs     (:configs service)
+                                    :Command     (:entrypoint service)
                                     :Args        (:command service)
+                                    :Hostname    (:hostname service)
+                                    :Isolation   (:isolation service)
+                                    :Sysctls     (->> service :sysctls (name-value->map))
                                     :TTY         (:tty service)
                                     :Healthcheck (->service-healthcheck (:healthcheck service))
                                     :Env         (->service-variables service)
@@ -255,7 +260,8 @@
                     :Resources     {:Limits       (->service-resource (get-in service [:resources :limit]))
                                     :Reservations (->service-resource (get-in service [:resources :reservation]))}
                     :RestartPolicy (->service-restart-policy service)
-                    :Placement     {:Constraints (->service-placement-contraints service)}
+                    :Placement     {:Constraints (->service-placement-contraints service)
+                                    :MaxReplicas (get-in service [:deployment :maxReplicas])}
                     :ForceUpdate   (get-in service [:deployment :forceUpdate])
                     :Networks      (->service-networks service)}
    :Mode           (->service-mode service)

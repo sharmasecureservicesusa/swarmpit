@@ -28,7 +28,8 @@
             [swarmpit.ajax :as ajax]
             [swarmpit.routes :as routes]
             [sablono.core :refer-macros [html]]
-            [rum.core :as rum]))
+            [rum.core :as rum]
+            [swarmpit.storage :as storage]))
 
 (enable-console-print!)
 
@@ -166,6 +167,18 @@
              (reverse)
              (filter #(not (= "shutdown" (:state %)))))
         tasks/onclick-handler))))
+
+(defn form-pin-action
+  [service service-id pinned?]
+  (if pinned?
+    {:onClick #(detach-service-handler service-id)
+     :icon    (comp/svg icon/pin-path)
+     :group   false
+     :name    "Detach"}
+    {:onClick #(pin-service-handler service-id)
+     :icon    (comp/svg icon/pin-path)
+     :group   false
+     :name    "Pin"}))
 
 (defn form-actions
   [service service-id pinned?]
@@ -348,7 +361,12 @@
               (comp/grid
                 {:item true
                  :xs   12}
-                (toolbar/toolbar "Service" (:serviceName service) (form-actions service id pinned?)))
+                (toolbar/toolbar
+                  "Service"
+                  (:serviceName service)
+                  (if (storage/user?)
+                    (form-actions service id pinned?)
+                    [(form-pin-action service id pinned?)])))
               (comp/grid
                 {:item true
                  :sm   6
@@ -357,14 +375,14 @@
                   {:container true
                    :spacing   2}
                   (form-settings-grid service tasks stats)
-                  (form-hosts-grid hosts id immutable?)
                   (form-variables-grid variables id immutable?)
+                  (form-labels-grid labels id immutable?)
                   (form-secrets-grid secrets id immutable?)
                   (form-configs-grid configs id immutable?)
-                  (form-logdriver-grid logdriver id immutable?)
                   (form-resources-grid resources id immutable?)
-                  (form-labels-grid labels id immutable?)
-                  (form-deployment-grid deployment id immutable?)))
+                  (form-logdriver-grid logdriver id immutable?)
+                  (form-deployment-grid deployment id immutable?)
+                  (form-hosts-grid hosts id immutable?)))
               (comp/grid
                 {:item true
                  :sm   6
@@ -385,20 +403,25 @@
               (comp/grid
                 {:item true
                  :xs   12}
-                (toolbar/toolbar "Service" (:serviceName service) (form-actions service id pinned?)))
+                (toolbar/toolbar
+                 "Service"
+                 (:serviceName service)
+                 (if (storage/user?)
+                   (form-actions service id pinned?)
+                   [(form-pin-action service id pinned?)])))
               (form-settings-grid service tasks stats)
               (form-tasks-grid service tasks)
               (form-networks-grid networks id immutable?)
               (form-ports-grid ports id immutable?)
-              (form-hosts-grid hosts id immutable?)
               (form-variables-grid variables id immutable?)
+              (form-labels-grid labels id immutable?)
               (form-mounts-grid mounts id immutable?)
               (form-secrets-grid secrets id immutable?)
               (form-configs-grid configs id immutable?)
               (form-resources-grid resources id immutable?)
-              (form-labels-grid labels id immutable?)
               (form-deployment-grid deployment id immutable?)
-              (form-logdriver-grid logdriver id immutable?)))]]))))
+              (form-logdriver-grid logdriver id immutable?)
+              (form-hosts-grid hosts id immutable?)))]]))))
 
 (rum/defc form < rum/reactive
                  mixin-init-form

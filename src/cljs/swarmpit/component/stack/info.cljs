@@ -26,7 +26,8 @@
             [clojure.contrib.inflect :as inflect]
             [clojure.contrib.humanize :as humanize]
             [sablono.core :refer-macros [html]]
-            [rum.core :as rum]))
+            [rum.core :as rum]
+            [swarmpit.storage :as storage]))
 
 (enable-console-print!)
 
@@ -167,19 +168,19 @@
     :icon     (comp/svg icon/rollback-path)
     :group    true
     :name     "Rollback"}
-   {:onClick  #(deactivate-stack-handler stack-name)
-    :disabled (not (some? stackfile))
-    :icon     (icon/stop {})
-    :group    true
-    :name     "Deactivate"}
+   {:onClick #(deactivate-stack-handler stack-name)
+    :icon    (icon/stop {})
+    :group   true
+    :name    "Deactivate"}
    {:onClick #(state/update-value [:open] true dialog/dialog-cursor)
     :icon    (comp/svg icon/trash-path)
     :color   "default"
     :variant "outlined"
     :name    "Delete"}])
 
-(rum/defc form-services-graph < rum/static [services]
-  (let [data (->> services
+(rum/defc form-services-graph < rum/reactive [services]
+  (let [_ (rum/react comp/theme-mode)
+        data (->> services
                   (map (fn [service]
                          (if (= "running" (:state service))
                            {:name  (:serviceName service)
@@ -215,8 +216,9 @@
     #(when (not (utils/in-stack? stack-name %))
        (html [:span.Swarmpit-table-status (label/base "external" "info")]))))
 
-(rum/defc form-stats [services tasks stats]
-  (let [cpu (reduce + (map #(get-in % [:stats :cpu]) tasks))
+(rum/defc form-stats < rum/reactive [services tasks stats]
+  (let [_ (rum/react comp/theme-mode)
+        cpu (reduce + (map #(get-in % [:stats :cpu]) tasks))
         cpu-total (get-in stats [:cpu :cores])
         memory (reduce + (map #(get-in % [:stats :memory]) tasks))
         memory-total (get-in stats [:memory :total])]
@@ -337,7 +339,9 @@
         (list/list
           (:list secrets/render-metadata)
           (sort-by :secretName secrets)
-          secrets/onclick-handler)))))
+          (if (storage/user?)
+            secrets/onclick-handler
+            nil))))))
 
 (defn- init-form-state
   []
@@ -417,10 +421,11 @@
           (comp/grid
             {:container true
              :spacing   2}
-            (comp/grid
-              {:item true
-               :xs   12}
-              (toolbar/toolbar "Stack" stack-name (form-actions stack-name stackfile)))
+            (if (storage/user?)
+              (comp/grid
+                {:item true
+                 :xs   12}
+                (toolbar/toolbar "Stack" stack-name (form-actions stack-name stackfile))))
             (comp/grid
               {:item true
                :sm   6
@@ -447,10 +452,11 @@
           (comp/grid
             {:container true
              :spacing   2}
-            (comp/grid
-              {:item true
-               :xs   12}
-              (toolbar/toolbar "Stack" stack-name (form-actions stack-name stackfile)))
+            (if (storage/user?)
+              (comp/grid
+                {:item true
+                 :xs   12}
+                (toolbar/toolbar "Stack" stack-name (form-actions stack-name stackfile))))
             (form-general-grid stack-name stackfile item)
             (form-services-grid stack-name services)
             (form-networks-grid stack-name networks)

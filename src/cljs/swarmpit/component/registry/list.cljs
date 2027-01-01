@@ -181,6 +181,10 @@
                    distributions
                    filtered-distributions
                    render-metadata
-                   onclick-handler
-                   toolbar-render-metadata))))
+                   (if (storage/user?)
+                     onclick-handler
+                     "")
+                   (if (storage/user?)
+                     toolbar-render-metadata
+                     "")))))
 

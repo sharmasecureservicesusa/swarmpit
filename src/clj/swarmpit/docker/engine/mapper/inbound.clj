@@ -341,9 +341,9 @@
   [service-replicas-running service-replicas]
   (if (zero? service-replicas-running)
     "not running"
-    (if (= service-replicas-running service-replicas)
-      "running"
-      "partly running")))
+    (if (< service-replicas-running service-replicas)
+      "partly running"
+      "running")))
 
 (defn ->service-autoredeploy
   [service-labels]
@@ -363,10 +363,11 @@
 (defn ->service-healthcheck
   [service-healthcheck]
   (when service-healthcheck
-    {:test     (:Test service-healthcheck)
-     :interval (nano-> (:Interval service-healthcheck))
-     :timeout  (nano-> (:Timeout service-healthcheck))
-     :retries  (:Retries service-healthcheck)}))
+    {:test        (:Test service-healthcheck)
+     :interval    (nano-> (:Interval service-healthcheck))
+     :timeout     (nano-> (:Timeout service-healthcheck))
+     :startPeriod (nano-> (:StartPeriod service-healthcheck))
+     :retries     (:Retries service-healthcheck)}))
 
 (defn ->service-image-details
   [image-name]
@@ -433,6 +434,10 @@
        :labels (->service-labels service-labels)
        :containerLabels (->service-container-labels container-labels)
        :command (get-in service-task-template [:ContainerSpec :Args])
+       :entrypoint (get-in service-task-template [:ContainerSpec :Command])
+       :hostname (get-in service-task-template [:ContainerSpec :Hostname])
+       :isolation (get-in service-task-template [:ContainerSpec :Isolation])
+       :sysctls (map->name-value (get-in service-task-template [:ContainerSpec :Sysctls]))
        :user (get-in service-task-template [:ContainerSpec :User])
        :dir (get-in service-task-template [:ContainerSpec :Dir])
        :tty (get-in service-task-template [:ContainerSpec :TTY])
@@ -446,7 +451,8 @@
                     :rollback        (->service-deployment-rollback service-spec)
                     :rollbackAllowed (some? (:PreviousSpec service))
                     :autoredeploy    (->service-autoredeploy service-labels)
-                    :placement       (->service-placement-constraints service-spec)}))))
+                    :placement       (->service-placement-constraints service-spec)
+                    :maxReplicas     (get-in service-spec [:TaskTemplate :Placement :MaxReplicas])}))))
 
 (defn ->services
   [services tasks networks info]
@@ -525,9 +531,9 @@
 (defn ->service-tasks-by-container
   [service-tasks]
   (into {}
-        (map
-          #(hash-map
-             (get-in % [:Status :ContainerStatus :ContainerID])
-             {:node (:NodeID %)
-              :task (:ID %)})
+        (keep
+          #(let [container-id (get-in % [:Status :ContainerStatus :ContainerID])]
+             (when container-id
+               {container-id {:node (:NodeID %)
+                              :task (:ID %)}}))
           service-tasks)))

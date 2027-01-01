@@ -3,13 +3,16 @@
 
 (def default
   (atom {:docker-sock         "/var/run/docker.sock"
-         :docker-api          "1.30"
+         :docker-api          "1.44"
          :docker-http-timeout 5000
          :log-level           "info"
          :db-url              "http://localhost:5984"
          :influxdb-url        nil
          :agent-url           nil
+         :agent-token         nil
          :work-dir            "/tmp"
+         :instance-name       nil
+         :api-token-expiry-days nil
          :password-hashing    {:alg        :pbkdf2+sha512
                                :iterations 200000}}))
 
@@ -21,7 +24,10 @@
         :db-url              (env :swarmpit-db)
         :influxdb-url        (env :swarmpit-influxdb)
         :agent-url           (env :swarmpit-agent-url)
-        :work-dir            (env :swarmpit-workdir)}
+        :agent-token         (env :swarmpit-agent-token)
+        :work-dir            (env :swarmpit-workdir)
+        :instance-name       (env :swarmpit-instance-name)
+        :api-token-expiry-days (env :swarmpit-api-token-expiry-days)}
        (into {} (remove #(nil? (val %))))))
 
 (def ^:private dynamic (atom {}))

@@ -31,6 +31,7 @@
             [clojure.tools.logging :as log]
             [clojure.string :as str]
             [cemerick.url :refer [url]]
+            [clj-time.core :as t]
             [swarmpit.token :as token]))
 
 ;;; User API
@@ -101,12 +102,28 @@
                               #(change-password user password))
       user)))
 
+(defn- api-token-expiry
+  "Returns the :exp claim for new API tokens based on :api-token-expiry-days
+   config. nil (the default) yields non-expiring tokens for backwards
+   compatibility; set SWARMPIT_API_TOKEN_EXPIRY_DAYS to limit their lifetime."
+  []
+  (let [days-str (cfg/config :api-token-expiry-days)
+        days (when days-str (try (Integer/parseInt (str days-str)) (catch Exception _ nil)))]
+    (when (and days (pos? days))
+      (t/plus (t/now) (t/days days)))))
+
 (defn generate-api-token
   [user]
   (let [jti (swarmpit.uuid/uuid)
-        token (token/generate-jwt user {:exp nil :jti jti :iss "swarmpit-api"})]
-    (cc/set-api-token user {:jti jti :mask (subs token (- (count token) 5))})
-    {:token token}))
+        exp (api-token-expiry)
+        token (token/generate-jwt user {:exp exp
+                                        :jti jti
+                                        :iss "swarmpit-api"})]
+    (cc/set-api-token user (cond-> {:jti  jti
+                                    :mask (subs token (- (count token) 5))}
+                             exp (assoc :expiresAt (str exp))))
+    (cond-> {:token token}
+      exp (assoc :expiresAt (str exp)))))
 
 (defn remove-api-token
   [user]
@@ -517,8 +534,8 @@
 
 (defn delete-stackfile
   [stack-name]
-  (-> (cc/stackfile stack-name)
-      (cc/delete-stackfile)))
+  (when-let [stackfile (cc/stackfile stack-name)]
+    (cc/delete-stackfile stackfile)))
 
 (defn- stackfile-json
   [stackfile-spec]
@@ -588,23 +605,27 @@
 (defn supported-registry-type? [type]
   (contains? supported-registry-types type))
 
+(defn- find-registry-by-url
+  "Return registry account matching given url or nil if none is linked"
+  [owner registry-address]
+  (when-let [registry (->> (supported-registries owner)
+                           (filter #(.contains (:url %) registry-address))
+                           (first))]
+    (case (:type registry)
+      "ecr" (registry-ecr->v2 registry)
+      "acr" (registry-acr->v2 registry)
+      "gitlab" (registry-gitlab->v2 registry)
+      registry)))
+
 (defn- registry-by-url
   "Return registry account matching given url"
   [owner registry-address]
-  (let [registry (->> (supported-registries owner)
-                      (filter #(.contains (:url %) registry-address))
-                      (first))]
-    (if (nil? registry)
+  (or (find-registry-by-url owner registry-address)
       (throw
         (ex-info "Registry error: No matching registry linked with Swarmpit"
                  {:status 401
                   :type   :api
-                  :body   {:error (str "No matching registry ( " registry-address " ) linked with Swarmpit")}}))
-      (case (:type registry)
-        "ecr" (registry-ecr->v2 registry)
-        "acr" (registry-acr->v2 registry)
-        "gitlab" (registry-gitlab->v2 registry)
-        registry))))
+                  :body   {:error (str "No matching registry ( " registry-address " ) linked with Swarmpit")}}))))
 
 (defn- registries-by-stackfile
   "Return registry accounts for given stackfile spec"
@@ -689,12 +710,20 @@
 
 ;;; Repository Digest API
 
+(defn- anonymous-repository-digest
+  [registry-address repository-name repository-tag]
+  (try
+    (rc/digest {:url (str "https://" registry-address)} repository-name repository-tag)
+    (catch Exception _ nil)))
+
 (defn- registry-repository-digest
   [owner repository-name repository-tag]
   (let [registry-address (du/distribution-id repository-name)
         repository-name (du/registry-repository repository-name registry-address)]
-    (-> (registry-by-url owner registry-address)
-        (rc/digest repository-name repository-tag))))
+    (if-let [registry (find-registry-by-url owner registry-address)]
+      (rc/digest registry repository-name repository-tag)
+      ;; unlinked registry (e.g. public ghcr.io), try an anonymous pull token like docker does
+      (anonymous-repository-digest registry-address repository-name repository-tag))))
 
 (defn- dockerhub-repository-digest
   [owner repository-name repository-tag]
@@ -914,7 +943,7 @@
   [service]
   (assoc-in service [:secrets] (dmo/->service-secrets service (secrets))))
 
-(defn- standardize-repository-tag
+(defn standardize-repository-tag
   [repository-tag]
   (if (str/blank? repository-tag)
     "latest"
@@ -940,7 +969,7 @@
       (cond
         (du/library? repository-name) nil
         (du/dockerhub? repository-name) (dockerhub-by-namespace owner distribution-id)
-        :else (registry-by-url owner distribution-id)))))
+        :else (find-registry-by-url owner distribution-id)))))
 
 (defn create-service
   [owner service]
@@ -966,21 +995,30 @@
                        (merge-service service-origin service-delta))))
 
 (defn redeploy-service
-  [owner service-id new-tag]
-  (let [service-origin (dc/service service-id)
-        service (dmi/->service service-origin)
-        repository-name (get-in service [:repository :name])
-        repository-tag (get-in service [:repository :tag])
-        image-digest (repository-digest owner repository-name (or new-tag repository-tag))
-        image (str repository-name ":" (or new-tag repository-tag) "@" image-digest)]
-    (dc/update-service
-      (service-auth owner service)
-      service-id
-      (get-in service-origin [:Version :Index])
-      (-> service-origin
-          :Spec
-          (update-in [:TaskTemplate :ForceUpdate] inc)
-          (assoc-in [:TaskTemplate :ContainerSpec :Image] image)))))
+  ([owner service-id new-tag]
+   (redeploy-service owner service-id new-tag nil))
+  ([owner service-id new-tag digest]
+   (let [service-origin (dc/service service-id)
+         service (dmi/->service service-origin)
+         repository-name (get-in service [:repository :name])
+         repository-tag (get-in service [:repository :tag])
+         current-digest (get-in service [:repository :imageDigest])
+         effective-tag (standardize-repository-tag (or new-tag repository-tag))
+         resolved-digest (or digest (repository-digest owner repository-name effective-tag))
+         image-digest (if (str/blank? resolved-digest)
+                        (when (= effective-tag repository-tag) current-digest)
+                        resolved-digest)
+         image (if (str/blank? image-digest)
+                 (str repository-name ":" effective-tag)
+                 (str repository-name ":" effective-tag "@" image-digest))]
+     (dc/update-service
+       (service-auth owner service)
+       service-id
+       (get-in service-origin [:Version :Index])
+       (-> service-origin
+           :Spec
+           (update-in [:TaskTemplate :ForceUpdate] (fnil inc 0))
+           (assoc-in [:TaskTemplate :ContainerSpec :Image] image))))))
 
 (defn rollback-service
   [owner service-id]
@@ -1155,6 +1193,69 @@
            (->compose)
            (->yaml)))
 
+(defn- stack-timestamp
+  [services k pick]
+  (->> services
+       (keep k)
+       (sort)
+       (pick)))
+
+(defn stack-history
+  [stack-name]
+  (vec (:history (cc/stackfile stack-name))))
+
+(def ^:private max-comment-length 120)
+
+(defn- sanitize-comment
+  "Comments render in a single dropdown row, so keep them short and one-line."
+  [comment]
+  (when-let [c (some-> comment str/trim (str/replace #"\s+" " ") not-empty)]
+    (if (> (count c) max-comment-length)
+      (str (subs c 0 (dec max-comment-length)) "…")
+      c)))
+
+(defn append-history!
+  "Append an entry describing what just changed in the given stack. Skips when
+   the stack has no stackfile or the compose is unchanged since the last entry."
+  [stack-name {:keys [by trigger comment]}]
+  (when stack-name
+    (try
+      (when-let [stackfile-origin (cc/stackfile stack-name)]
+        (when-let [compose (stack-compose stack-name)]
+          (let [comment (sanitize-comment comment)
+                entry (cond-> {:at      (str (java.time.Instant/now))
+                               :by      (or by "system")
+                               :trigger trigger
+                               :spec    {:compose compose}}
+                        comment (assoc :comment comment))]
+            (loop [stackfile stackfile-origin, attempt 0]
+              (when stackfile
+                (let [history (vec (:history stackfile))]
+                  (when (not= compose (get-in (peek history) [:spec :compose]))
+                    (let [result (try
+                                   (cc/update-stackfile stackfile {:history (conj history entry)})
+                                   (catch Exception e
+                                     (if (and (= 409 (:status (ex-data e))) (< attempt 2))
+                                       ::retry
+                                       (throw e))))]
+                      (when (= ::retry result)
+                        (recur (cc/stackfile stack-name) (inc attempt)))))))))))
+      (catch Exception e
+        (log/warn "Failed to append stack history for" stack-name ":" (.getMessage e))))))
+
+(defn service-stack-name
+  "Stack name from a live service spec, or nil when the service isn't in a stack."
+  [service-id]
+  (try
+    (get-in (dc/service service-id) [:Spec :Labels :com.docker.stack.namespace])
+    (catch Exception _ nil)))
+
+(defn service-name-of
+  [service-id]
+  (try
+    (get-in (dc/service service-id) [:Spec :Name])
+    (catch Exception _ nil)))
+
 (defn deployed-stacks
   []
   (->> (dissoc (group-by :stack (services)) nil)
@@ -1173,6 +1274,8 @@
                   (when (not-empty stack-services)
                     {:stackName stack-name
                      :state     "deployed"
+                     :createdAt (stack-timestamp stack-services :createdAt first)
+                     :updatedAt (stack-timestamp stack-services :updatedAt last)
                      :services  stack-services
                      :networks  (distinct-resources stack-networks)
                      :volumes   (distinct-resources stack-volumes)
@@ -1205,12 +1308,17 @@
         "gitlab" (dcli/login (:username distro) (:token distro) url)
         (dcli/login username password url)))))
 
+(defn- deploy-opts
+  [{:keys [skipImageResolve]}]
+  (when skipImageResolve
+    {:skip-resolve-image true}))
+
 (defn create-stack
   "Create application stack and link stackfile"
   [owner {:keys [name spec] :as stackfile}]
   (let [stackfile-origin (cc/stackfile name)]
     (stack-login owner spec)
-    (dcli/stack-deploy name (:compose spec))
+    (dcli/stack-deploy name (:compose spec) (deploy-opts stackfile))
     (if (some? stackfile-origin)
       (cc/update-stackfile stackfile-origin stackfile)
       (cc/create-stackfile stackfile))))
@@ -1220,7 +1328,7 @@
   [owner {:keys [name spec] :as stackfile}]
   (let [stackfile-origin (cc/stackfile name)]
     (stack-login owner spec)
-    (dcli/stack-deploy name (:compose spec))
+    (dcli/stack-deploy name (:compose spec) (deploy-opts stackfile))
     (if (some? stackfile-origin)
       (cc/update-stackfile stackfile-origin {:spec         spec
                                              :previousSpec (:spec stackfile-origin)})
@@ -1245,3 +1353,12 @@
 (defn delete-stack
   [stack-name]
   (dcli/stack-remove stack-name))
+
+(defn deactivate-stack
+  "Remove the stack from docker, keeping a stackfile so it stays re-activatable."
+  [stack-name]
+  (when (nil? (stackfile stack-name))
+    (when-let [compose (stack-compose stack-name)]
+      (create-stackfile {:name stack-name
+                         :spec {:compose compose}})))
+  (delete-stack stack-name))

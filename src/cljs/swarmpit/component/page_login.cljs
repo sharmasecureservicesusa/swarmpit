@@ -28,7 +28,8 @@
     {:headers    (login-headers local-state)
      :on-success (fn [{:keys [response]}]
                    (reset! local-state nil)
-                   (storage/add "token" (:token response))
+                   (when-some [token (:token response)]
+                     (storage/add "token" token))
                    (let [redirect-location (state/get-value [:redirect-location])]
                      (state/set-value nil [:redirect-location])
                      (dispatch!
@@ -132,6 +133,7 @@
   (let [local-state (::login state)
         initialized (state/react [:initialized])
         version (state/react [:layout :version])
+        instance-name (state/react state/instance-name-cursor)
         username (:username @local-state)
         password (:password @local-state)
         message (:message @local-state)]
@@ -142,9 +144,15 @@
           {:className "Swarmpit-login-paper"
            :elevation 0}
           (html
-            [:img {:src   "img/logo.svg"
-                   :class "Swarmpit-login-logo"
-                   :width "220px"}])
+            (if (and instance-name (not (clojure.string/blank? instance-name)))
+              [:div.Swarmpit-login-custom
+               [:img {:src   "img/icon.svg"
+                      :class "Swarmpit-login-logo"
+                      :width "80px"}]
+               [:span.Swarmpit-login-instance instance-name]]
+              [:img {:src   "img/logo.svg"
+                     :class "Swarmpit-login-logo"
+                     :width "220px"}]))
           (html
             (progress/form
               (nil? initialized)
